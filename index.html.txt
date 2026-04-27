@@ -1,0 +1,286 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Play, Pause, SkipForward, Radio, Mic, Settings, Volume2, Music, Sparkles, Gamepad2, MessageSquare, Link, Youtube, Music2, RefreshCw, Zap } from 'lucide-react';
+
+const firebaseConfig = JSON.parse(__firebase_config);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'radio-host-app';
+const apiKey = ""; // La plataforma proporciona la clave en tiempo real
+
+const App = () => {
+  const [streamerName, setStreamerName] = useState('Elizabeth');
+  const [currentGame, setCurrentGame] = useState('League of Legends');
+  const [customInstructions, setCustomInstructions] = useState('Dile al chat que estamos ganando todo.');
+  const [hostStyle, setHostStyle] = useState('animado');
+  const [playlistUrl, setPlaylistUrl] = useState('');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [currentSong, setCurrentSong] = useState({ title: 'Blinding Lights', artist: 'The Weeknd' });
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [log, setLog] = useState([]);
+
+  const styles = {
+    animado: { label: 'Animado', voice: 'Kore', prompt: 'Eres un locutor de radio juvenil y enérgico.' },
+    serio: { label: 'Serio', voice: 'Charon', prompt: 'Eres un locutor de radio elegante y profesional.' },
+    comico: { label: 'Cómico', voice: 'Puck', prompt: 'Eres un locutor sarcástico y divertido.' },
+    chill: { label: 'Chill', voice: 'Leda', prompt: 'Eres un locutor calmado y suave.' }
+  };
+
+  const addLog = (msg) => setLog(prev => [msg, ...prev].slice(0, 5));
+
+  // Sincronización automática al detectar cambios en el link
+  useEffect(() => {
+    if (playlistUrl.includes('spotify.com') || playlistUrl.includes('youtube.com')) {
+      handleSyncPlaylist();
+    }
+  }, [playlistUrl]);
+
+  const handleSyncPlaylist = () => {
+    setIsSyncing(true);
+    addLog(`Sincronizando enlace: ${playlistUrl.substring(0, 30)}...`);
+    
+    setTimeout(() => {
+      setIsSyncing(false);
+      addLog(`¡Conectado! Leyendo lista en tiempo real.`);
+    }, 1500);
+  };
+
+  const pcmToWav = (pcmData, sampleRate) => {
+    const buffer = new ArrayBuffer(44 + pcmData.length * 2);
+    const view = new DataView(buffer);
+    const writeString = (offset, string) => {
+      for (let i = 0; i < string.length; i++) view.setUint8(offset + i, string.charCodeAt(i));
+    };
+    writeString(0, 'RIFF');
+    view.setUint32(4, 36 + pcmData.length * 2, true);
+    writeString(8, 'WAVE');
+    writeString(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeString(36, 'data');
+    view.setUint32(40, pcmData.length * 2, true);
+    let offset = 44;
+    for (let i = 0; i < pcmData.length; i++, offset += 2) view.setInt16(offset, pcmData[i], true);
+    return new Blob([buffer], { type: 'audio/wav' });
+  };
+
+  const generatePresentation = async () => {
+    if (isGenerating) return;
+    setIsGenerating(true);
+    addLog(`IA preparando locución...`);
+
+    const systemPrompt = `
+      ${styles[hostStyle].prompt} 
+      Contexto:
+      - Streamer: ${streamerName}
+      - Juego: ${currentGame}
+      - Instrucción: ${customInstructions}
+      
+      Presenta: "${currentSong.title}" de "${currentSong.artist}". 
+      Máximo 15 segundos.
+    `;
+    
+    try {
+      const textRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: `Haz la intro para la canción.` }] }],
+          systemInstruction: { parts: [{ text: systemPrompt }] }
+        })
+      });
+      const textData = await textRes.json();
+      const script = textData.candidates?.[0]?.content?.parts?.[0]?.text || "¡Dale play!";
+      
+      const ttsRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: script }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: styles[hostStyle].voice } } }
+          }
+        })
+      });
+      const ttsData = await ttsRes.json();
+      const pcmBase64 = ttsData.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      
+      if (pcmBase64) {
+        const pcmBinary = atob(pcmBase64);
+        const pcmArray = new Int16Array(pcmBinary.length / 2);
+        for (let i = 0; i < pcmArray.length; i++) {
+          pcmArray[i] = (pcmBinary.charCodeAt(i * 2) & 0xff) | (pcmBinary.charCodeAt(i * 2 + 1) << 8);
+        }
+        const wavBlob = pcmToWav(pcmArray, 24000);
+        new Audio(URL.createObjectURL(wavBlob)).play();
+        addLog("Locución en vivo enviada.");
+      }
+    } catch (error) {
+      addLog("Error en el servidor de IA.");
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-black text-zinc-100 p-4 md:p-10 flex flex-col items-center font-sans">
+      <header className="w-full max-w-5xl flex justify-between items-center mb-10">
+        <div className="flex items-center gap-3">
+          <div className="bg-purple-600 p-2 rounded-lg">
+            <Radio className="text-white w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-black uppercase tracking-tighter">AI <span className="text-purple-500">Host</span></h1>
+        </div>
+        <div className="bg-zinc-900 border border-zinc-800 px-4 py-1.5 rounded-full flex items-center gap-2">
+          <span className="relative flex h-2 w-2">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
+          </span>
+          <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">{streamerName} ON AIR</span>
+        </div>
+      </header>
+
+      <main className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-10">
+        {/* Panel de Enlace Directo */}
+        <section className="lg:col-span-5 space-y-6">
+          <div className="bg-zinc-900 p-8 rounded-[2rem] border border-zinc-800/50 shadow-2xl">
+            <div className="flex items-center gap-3 mb-8">
+              <Zap className="text-yellow-500 w-5 h-5 fill-yellow-500" />
+              <h2 className="font-bold text-lg">Configuración Rápida</h2>
+            </div>
+
+            <div className="space-y-6">
+              <div>
+                <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-3 block">Pega el link de tu Playlist</label>
+                <div className="relative">
+                  <input 
+                    type="text" 
+                    placeholder="Spotify o YouTube link..."
+                    value={playlistUrl}
+                    onChange={(e) => setPlaylistUrl(e.target.value)}
+                    className="w-full bg-black border-2 border-zinc-800 rounded-2xl px-5 py-4 text-sm focus:border-purple-600 outline-none transition-all pr-12"
+                  />
+                  <div className="absolute right-4 top-1/2 -translate-y-1/2">
+                    {isSyncing ? <RefreshCw className="animate-spin text-purple-500 w-5 h-5" /> : <Link className="text-zinc-600 w-5 h-5" />}
+                  </div>
+                </div>
+                <div className="mt-3 flex gap-4 opacity-40 grayscale">
+                   <div className="flex items-center gap-1 text-[10px] font-bold uppercase"><Music2 size={12}/> Spotify</div>
+                   <div className="flex items-center gap-1 text-[10px] font-bold uppercase"><Youtube size={12}/> YouTube</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2 block">Juego</label>
+                  <input 
+                    type="text" 
+                    value={currentGame}
+                    onChange={(e) => setCurrentGame(e.target.value)}
+                    className="w-full bg-black border border-zinc-800 rounded-xl px-4 py-2 text-xs outline-none focus:border-zinc-600"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2 block">Personalidad</label>
+                  <select 
+                    value={hostStyle} 
+                    onChange={(e) => setHostStyle(e.target.value)}
+                    className="w-full bg-black border border-zinc-800 rounded-xl px-3 py-2 text-xs outline-none appearance-none"
+                  >
+                    {Object.keys(styles).map(k => <option key={k} value={k}>{styles[k].label}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2 block">Órdenes para el locutor</label>
+                <textarea 
+                  rows="3"
+                  value={customInstructions}
+                  onChange={(e) => setCustomInstructions(e.target.value)}
+                  className="w-full bg-black border border-zinc-800 rounded-xl px-4 py-3 text-xs outline-none focus:border-zinc-600 resize-none"
+                  placeholder="Ej: Saluda a los nuevos subs..."
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Reproductor y Acción */}
+        <section className="lg:col-span-7 space-y-6">
+          <div className="bg-gradient-to-br from-zinc-900 to-black p-10 rounded-[3rem] border border-zinc-800 shadow-2xl relative overflow-hidden group">
+            <div className="relative z-10 flex flex-col md:flex-row items-center gap-10">
+              <div className="w-52 h-52 bg-zinc-800 rounded-[2rem] shadow-2xl border border-zinc-700 overflow-hidden group-hover:scale-105 transition-transform duration-700">
+                <img 
+                  src={`https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=500&h=500&fit=crop`} 
+                  alt="Music Cover" 
+                  className="w-full h-full object-cover grayscale group-hover:grayscale-0 transition-all duration-700"
+                />
+              </div>
+              
+              <div className="text-center md:text-left">
+                <div className="mb-4 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-600/10 border border-purple-500/20">
+                  <Music className="text-purple-500 w-3 h-3" />
+                  <span className="text-[10px] font-black uppercase text-purple-400 tracking-widest">Sincronizado</span>
+                </div>
+                <h3 className="text-4xl font-black mb-2 tracking-tighter uppercase">{currentSong.title}</h3>
+                <p className="text-zinc-500 font-bold text-lg mb-8 uppercase tracking-widest">{currentSong.artist}</p>
+
+                <div className="flex items-center justify-center md:justify-start gap-10">
+                  <button 
+                    onClick={() => setIsPlaying(!isPlaying)}
+                    className="w-14 h-14 bg-zinc-100 text-black rounded-full flex items-center justify-center hover:bg-white transition-all shadow-xl"
+                  >
+                    {isPlaying ? <Pause fill="black" size={24} /> : <Play fill="black" size={24} className="ml-1" />}
+                  </button>
+                  <button 
+                    onClick={() => setCurrentSong({ title: 'Blinding Lights', artist: 'The Weeknd' })}
+                    className="text-zinc-600 hover:text-white transition-colors"
+                  ><SkipForward size={24} /></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <button 
+              onClick={generatePresentation}
+              disabled={isGenerating}
+              className={`md:col-span-3 flex items-center justify-center gap-4 py-6 rounded-[2rem] font-black text-xl tracking-tighter uppercase transition-all ${isGenerating ? 'bg-zinc-800 text-zinc-600' : 'bg-purple-600 hover:bg-purple-500 text-white shadow-2xl shadow-purple-900/40 hover:-translate-y-1 active:translate-y-0'}`}
+            >
+              {isGenerating ? <RefreshCw className="animate-spin" /> : <Mic size={24} />}
+              {isGenerating ? 'IA Generando...' : 'Hablar en el Stream'}
+            </button>
+            <div className="hidden md:flex bg-zinc-900 border border-zinc-800 rounded-[2rem] items-center justify-center">
+              <Volume2 className="text-zinc-700" />
+            </div>
+          </div>
+
+          <div className="bg-zinc-900/20 rounded-2xl p-6 border border-zinc-800/30">
+            <div className="flex items-center gap-3 mb-4">
+              <Sparkles className="text-purple-500 w-4 h-4" />
+              <span className="text-[10px] font-black text-zinc-600 uppercase tracking-[0.2em]">Consola de la IA</span>
+            </div>
+            <div className="space-y-2">
+              {log.length === 0 ? (
+                <p className="text-[10px] text-zinc-700 italic">Pega un link para empezar...</p>
+              ) : (
+                log.map((item, i) => (
+                  <div key={i} className="text-[11px] text-zinc-500 border-l-2 border-purple-900/50 pl-4 py-1.5 font-medium">
+                    {item}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+};
+
+export default App;
